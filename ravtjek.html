@@ -489,6 +489,7 @@ async function load(){
     if(measured) patchMeasured();
 
     buildNights(); render();
+    loadDkssLater();
   }catch(e){
     document.getElementById('err').innerHTML=
       '<div class="err"><b>Kunne ikke hente data.</b><br>'+e.message+
@@ -684,11 +685,28 @@ async function loadWater(){
 
   const ids=[...need], obsSt=TSTN.filter(t=>t.obs), obsIds=obsSt.map(t=>t.id);
   const tideIds=[...new Set(SPOTS.map(s=>{ const w=waterSrc(s); return w.tide?w.tide.t.id:null; }).filter(Boolean))];
-  const [P,O,DK]=await Promise.all([Promise.all(ids.map(pred)), Promise.all(obsSt.map(obs)),
-                                    loadDkss(tideIds)]);
-  const out={pred:{}, obs:{}, dk:{}, dkInfo:DK.info}; let any=false;
+  const [P,O]=await Promise.all([Promise.all(ids.map(pred)), Promise.all(obsSt.map(obs))]);
+  const out={pred:{}, obs:{}, dk:{}, dkInfo:null, tideIds}; let any=false;
   ids.forEach((id,i)=>{ if(P[i]){ out.pred[id]=P[i]; any=true; } });
   obsIds.forEach((id,i)=>{ if(O[i]){ out.obs[id]=O[i]; any=true; } });
+  return any?out:null;
+}
+
+/* DMI's havmodel hentes efter, at kortet er tegnet, så siden ikke venter
+   på den. Svaret gemmes i to timer (modellen køres kun få gange i døgnet). */
+async function loadDkssLater(){
+  if(!WL||!WL.tideIds) return;
+  let DK=null;
+  try{ const c=JSON.parse(localStorage.getItem('ravtjek-dkss')||'null');
+       if(c && Date.now()-c.at<2*3600e3 && c.DK && c.DK.info.ok>0) DK=c.DK; }catch(e){}
+  if(!DK){
+    DK=await loadDkss(WL.tideIds);
+    if(DK.info.ok>0){ try{ localStorage.setItem('ravtjek-dkss',JSON.stringify({at:Date.now(),DK})); }catch(e){} }
+  }
+  applyDkss(WL,DK); render();
+}
+function applyDkss(out,DK){
+  out.dkInfo=DK.info;
   /* DMI's egen prognose bruges kun hvor tidevandstabellen kan afgøre,
      om den indeholder tidevandet (hældning mod tabellen > 0,5). */
   /* Afgørelsen tages samlet for alle stationer: tidevandet er småt i
@@ -709,7 +727,6 @@ async function loadWater(){
   DK.info.slope=Math.round(slope*100)/100;
   Object.keys(DK.data).forEach(id=>{ if(out.pred[id]){ DK.data[id].mode=mode; out.dk[id]=DK.data[id]; } });
   DK.info.used=Object.keys(out.dk).length;
-  return any?out:null;
 }
 
 /* ============ DMI's havmodel (DKSS) ============
@@ -723,7 +740,7 @@ async function loadDkss(ids){
   const data={};
   const one=async(st,col)=>{
     if(info.limit) return null;
-    const ctl=new AbortController(), to=setTimeout(()=>ctl.abort(),10000);
+    const ctl=new AbortController(), to=setTimeout(()=>ctl.abort(),6000);
     try{
       const r=await fetch(EDR+col+'/position?coords='+encodeURIComponent('POINT('+st.lon+' '+st.lat+')')+
         '&parameter-name=sea-mean-deviation,current-u,current-v&f=CoverageJSON',{signal:ctl.signal});
